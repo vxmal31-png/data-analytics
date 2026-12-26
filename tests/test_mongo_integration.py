@@ -172,6 +172,77 @@ class MongoAPIIntegrationTests(unittest.TestCase):
         self.assertEqual(history.status_code, 200)
         self.assertEqual(len(history.json()["reports"]), 1)
 
+    def test_dashboard_sales_preview_password_and_exports(self):
+        admin_token = self._create_admin()
+        headers = {"Authorization": f"Bearer {admin_token}"}
+        csv_content = (
+            "Invoice ID,Branch,City,Customer Type,Gender,Product Line,"
+            "Unit Price,Quantity,Tax,Total,Date,Time,Payment Method,Rating\n"
+            "TEST-1,A,City A,Member,Female,Food,10,2,1,21,"
+            "2025-01-01,12:00,Cash,8\n"
+        ).encode("utf-8")
+
+        preview = self.client.post(
+            "/sales/import/preview",
+            headers=headers,
+            files={"file": ("sales.csv", csv_content, "text/csv")},
+        )
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview.json()["importable_rows"], 1)
+        self.assertEqual(preview.json()["invalid_rows"], 0)
+
+        imported = self.client.post(
+            "/sales/import",
+            headers=headers,
+            files={"file": ("sales.csv", csv_content, "text/csv")},
+        )
+        self.assertEqual(imported.status_code, 200)
+
+        dashboard = self.client.get(
+            "/dashboard/overview",
+            headers=headers,
+        )
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertEqual(dashboard.json()["kpis"]["total_revenue"], 21)
+        self.assertEqual(dashboard.json()["kpis"]["total_transactions"], 1)
+        self.assertEqual(dashboard.json()["category"][0]["Product Line"], "Food")
+
+        sales = self.client.get(
+            "/sales?page=1&page_size=10&search=TEST-1",
+            headers=headers,
+        )
+        self.assertEqual(sales.status_code, 200)
+        self.assertEqual(sales.json()["total"], 1)
+        self.assertEqual(sales.json()["sales"][0]["Invoice ID"], "TEST-1")
+
+        detail = self.client.get("/sales/TEST-1", headers=headers)
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json()["sale"]["Total"], 21)
+
+        changed = self.client.post(
+            "/auth/password",
+            headers=headers,
+            json={
+                "current_password": "admin-password-123",
+                "new_password": "changed-admin-password-123",
+            },
+        )
+        self.assertEqual(changed.status_code, 200)
+
+        csv_export = self.client.get(
+            "/reports/export?format=csv",
+            headers=headers,
+        )
+        self.assertEqual(csv_export.status_code, 200)
+        self.assertIn("Invoice ID", csv_export.text)
+
+        pdf_export = self.client.get(
+            "/reports/export?format=pdf",
+            headers=headers,
+        )
+        self.assertEqual(pdf_export.status_code, 200)
+        self.assertTrue(pdf_export.content.startswith(b"%PDF"))
+
 
 class CSVImportTests(unittest.TestCase):
     def test_invalid_csv_is_reported_before_repository_use(self):

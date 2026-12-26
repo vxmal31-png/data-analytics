@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -23,13 +23,15 @@ from database.auth import (
     verify_password,
 )
 from database.config import get_mongo_settings
-from database.csv_import import import_sales_csv
+from database.csv_import import analyze_sales_csv, import_sales_csv
 from database.errors import (
     AuthenticationError,
     CSVImportError,
     MongoOperationError,
 )
 from database.mongo_repository import MongoRepository
+from backend.analytics import build_dashboard_payload, filters_from_query
+from backend.reporting import build_csv_report, build_pdf_report
 
 
 class RegisterRequest(BaseModel):
@@ -40,6 +42,11 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str
     password: str
+
+
+class PasswordChangeRequest(BaseModel):
+    current_password: str
+    new_password: str
 
 
 class ReportRequest(BaseModel):
@@ -272,18 +279,152 @@ def create_app(
     @app.get("/sales")
     def sales(
         principal: AuthPrincipal = Depends(get_current_user),
+        page: int = Query(1, ge=1),
+        page_size: int = Query(25, ge=1, le=100),
+        search: str | None = Query(None, max_length=100),
+        start_date: str | None = Query(None),
+        end_date: str | None = Query(None),
+        branch: str | None = Query(None),
+        category: str | None = Query(None),
+        payment_method: str | None = Query(None),
+        sort_by: str = Query("Date"),
+        sort_direction: str = Query("asc"),
     ) -> dict[str, Any]:
         del principal
         try:
-            return {"sales": _repository().fetch_sales_data()}
+            filters = filters_from_query(
+                start_date,
+                end_date,
+                branch,
+                category,
+                payment_method,
+            )
+            records, total = _repository().fetch_sales_page(
+                filters=filters,
+                search=search,
+                page=page,
+                page_size=page_size,
+                sort_by=sort_by,
+                sort_direction=1 if sort_direction.lower() == "asc" else -1,
+            )
+            return {
+                "sales": records,
+                "total": total,
+                "page": page,
+                "page_size": page_size,
+            }
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
         except MongoOperationError as error:
             raise HTTPException(status_code=503, detail=str(error)) from error
+
+    @app.get("/sales/options")
+    def sales_options(
+        principal: AuthPrincipal = Depends(get_current_user),
+    ) -> dict[str, list[str]]:
+        del principal
+        try:
+            return _repository().fetch_sales_options()
+        except MongoOperationError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+
+    @app.get("/sales/{invoice_id}")
+    def sale_details(
+        invoice_id: str,
+        principal: AuthPrincipal = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        del principal
+        try:
+            record = _repository().find_sale_by_invoice(invoice_id)
+        except MongoOperationError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+        if record is None:
+            raise HTTPException(status_code=404, detail="Sale record not found.")
+        return {"sale": record}
+
+    @app.get("/dashboard/overview")
+    def dashboard_overview(
+        principal: AuthPrincipal = Depends(get_current_user),
+        start_date: str | None = Query(None),
+        end_date: str | None = Query(None),
+        branch: str | None = Query(None),
+        category: str | None = Query(None),
+        payment_method: str | None = Query(None),
+    ) -> dict[str, Any]:
+        del principal
+        try:
+            filters = filters_from_query(
+                start_date,
+                end_date,
+                branch,
+                category,
+                payment_method,
+            )
+            rows = _repository().fetch_sales_data(filters=filters)
+            payload = build_dashboard_payload(rows)
+            payload["options"] = _repository().fetch_sales_options()
+            return payload
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        except MongoOperationError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+
+    @app.get("/analysis")
+    def analysis(
+        principal: AuthPrincipal = Depends(get_current_user),
+        start_date: str | None = Query(None),
+        end_date: str | None = Query(None),
+        branch: str | None = Query(None),
+        category: str | None = Query(None),
+        payment_method: str | None = Query(None),
+    ) -> dict[str, Any]:
+        del principal
+        try:
+            filters = filters_from_query(
+                start_date,
+                end_date,
+                branch,
+                category,
+                payment_method,
+            )
+            rows = _repository().fetch_sales_data(filters=filters)
+            return build_dashboard_payload(rows)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        except MongoOperationError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+
+    @app.post("/sales/import/preview")
+    def preview_csv(
+        file: UploadFile = File(...),
+        principal: AuthPrincipal = Depends(require_admin),
+    ) -> dict[str, Any]:
+        del principal
+        try:
+            analysis = analyze_sales_csv(
+                file.file.read(),
+                _repository(),
+            )
+        except CSVImportError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return {
+            "source_rows": analysis.source_rows,
+            "valid_rows": analysis.valid_rows,
+            "importable_rows": analysis.importable_rows,
+            "invalid_rows": analysis.invalid_rows,
+            "duplicate_rows": analysis.duplicate_rows,
+            "existing_duplicates": analysis.existing_duplicates,
+            "columns": analysis.columns,
+            "preview": analysis.preview,
+            "invalid_details": analysis.invalid_details,
+            "missing_values": analysis.missing_values,
+        }
 
     @app.post("/sales/import")
     def import_csv(
         file: UploadFile = File(...),
         principal: AuthPrincipal = Depends(require_admin),
-    ) -> dict[str, int]:
+    ) -> dict[str, Any]:
         del principal
         try:
             result = import_sales_csv(
@@ -297,7 +438,45 @@ def create_app(
             "valid_rows": result.valid_rows,
             "skipped_rows": result.skipped_rows,
             "newly_imported_details": result.newly_imported_details,
+            "invalid_rows": result.invalid_rows,
+            "duplicate_rows": result.duplicate_rows,
+            "existing_duplicates": result.existing_duplicates,
+            "invalid_details": result.invalid_details or [],
         }
+
+    @app.post("/auth/password")
+    def change_password(
+        request: PasswordChangeRequest,
+        principal: AuthPrincipal = Depends(get_current_user),
+    ) -> dict[str, str]:
+        try:
+            email, new_password = validate_credentials(
+                principal.user["email"],
+                request.new_password,
+            )
+            del email
+        except AuthenticationError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        if not verify_password(
+            request.current_password,
+            str(principal.user["password_hash"]),
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Current password is incorrect.",
+            )
+        try:
+            changed = _repository().change_password(
+                str(principal.user["_id"]),
+                hash_password(new_password),
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        except MongoOperationError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+        if not changed:
+            raise HTTPException(status_code=404, detail="Account not found.")
+        return {"status": "password changed"}
 
     @app.post("/reports", status_code=201)
     def save_report(
@@ -326,6 +505,46 @@ def create_app(
         except MongoOperationError as error:
             raise HTTPException(status_code=503, detail=str(error)) from error
         return {"reports": history}
+
+    @app.get("/reports/export")
+    def export_report(
+        principal: AuthPrincipal = Depends(get_current_user),
+        format: str = Query("csv", pattern="^(csv|pdf)$"),
+        start_date: str | None = Query(None),
+        end_date: str | None = Query(None),
+        branch: str | None = Query(None),
+        category: str | None = Query(None),
+        payment_method: str | None = Query(None),
+    ) -> Response:
+        del principal
+        try:
+            filters = filters_from_query(
+                start_date,
+                end_date,
+                branch,
+                category,
+                payment_method,
+            )
+            rows = _repository().fetch_sales_data(filters=filters)
+            if format == "pdf":
+                content = build_pdf_report(rows, filters)
+                media_type = "application/pdf"
+                filename = "marketpulse-report.pdf"
+            else:
+                content = build_csv_report(rows, filters)
+                media_type = "text/csv"
+                filename = "marketpulse-sales.csv"
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        except MongoOperationError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+        return Response(
+            content=content,
+            media_type=media_type,
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+            },
+        )
 
     return app
 

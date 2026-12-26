@@ -36,6 +36,17 @@ The frontend opens at `http://localhost:5173` and calls the API at `http://127.0
 
 The frontend has a local-development API fallback, but Vercel production builds require `VITE_API_URL`. Set it to the public Render API URL.
 
+## Features
+
+- JWT login, staff registration, profile and secure password changes
+- Admin-only CSV preview and duplicate-safe MongoDB import
+- Filtered dashboard KPIs and Recharts visualizations
+- Searchable, sortable, paginated sales table with sale details
+- Monthly, annual, category, branch and payment analysis
+- CSV and PDF report exports
+- MongoDB report history
+- Responsive desktop and mobile navigation
+
 ## Vercel frontend
 
 1. Import the repository into Vercel.
@@ -71,6 +82,8 @@ JWT access tokens remain in browser local storage. Logout revokes the token serv
 
 Authenticated users can fetch sales with `GET /sales`. Only an admin account can import CSV data through `POST /sales/import`. Reports are available through `POST /reports` and `GET /reports`.
 
+The dashboard uses `GET /dashboard/overview`, and sales analysis uses `GET /analysis`. Upload validation uses `POST /sales/import/preview`.
+
 ## Security
 
 - MongoDB URI and JWT secret are backend environment variables only.
@@ -78,4 +91,3 @@ Authenticated users can fetch sales with `GET /sales`. Only an admin account can
 - JWT sessions are signed and revoked on logout.
 - CORS origins are allowlisted.
 - The Vercel frontend never receives MongoDB credentials.
-# data-analytics
