@@ -3,6 +3,7 @@
 MarketPulse is a supermarket sales analytics application with:
 
 - A React + TypeScript frontend deployable to Vercel
+- Tailwind CSS styling and Recharts visualizations
 - A FastAPI backend deployable to Render
 - MongoDB Atlas for authentication, sales, reports and revoked JWTs
 - JWT authentication and role-based CSV import
@@ -33,6 +34,8 @@ MarketPulse is a supermarket sales analytics application with:
 
 The frontend opens at `http://localhost:5173` and calls the API at `http://127.0.0.1:8000`.
 
+The frontend has a local-development API fallback, but Vercel production builds require `VITE_API_URL`. Set it to the public Render API URL.
+
 ## Vercel frontend
 
 1. Import the repository into Vercel.
@@ -50,6 +53,8 @@ The frontend opens at `http://localhost:5173` and calls the API at `http://127.0
 4. Set `MARKETPULSE_FRONTEND_ORIGINS` to the exact Vercel origin, such as `https://marketpulse.vercel.app`.
 
 The backend uses CORS allowlisting for the configured Vercel origin and local Vite development origins.
+
+The backend exposes `GET /health` for Render health checks.
 
 ## Authentication
 
